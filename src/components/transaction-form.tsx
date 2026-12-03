@@ -7,6 +7,7 @@ import { centsToInput, todayISO } from "@/lib/format";
 import { GROUP_LABEL, GROUP_ORDER, TRANSFER } from "@/lib/constants";
 import { categoryTreeOptions, type CategoryOption } from "@/lib/category-tree";
 import { Modal } from "./modal";
+import { CategoryCombobox, normalize, type ComboItem } from "./category-combobox";
 
 export type Option = { id: string; name: string };
 export type { CategoryOption };
@@ -51,28 +52,24 @@ function CategorySelect({
     TRANSFER,
   ] as const;
   const label = (g: (typeof groups)[number]) => (g === TRANSFER ? "Transferências (fora da DRE)" : GROUP_LABEL[g]);
+  const byId = new Map(categories.map((c) => [c.id, c]));
   const tree = categoryTreeOptions(categories);
-  return (
-    <select
-      name={name}
-      className={className}
-      defaultValue={defaultValue ?? ""}
-      onChange={(e) => onChange?.(e.target.value)}
-    >
-      <option value="">Sem categoria</option>
-      {groups.map((g) => (
-        <optgroup key={g} label={label(g)}>
-          {tree
-            .filter((c) => c.group === g)
-            .map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.label}
-              </option>
-            ))}
-        </optgroup>
-      ))}
-    </select>
+  const items: ComboItem[] = groups.flatMap((g) =>
+    tree
+      .filter((c) => c.group === g)
+      .map((c) => {
+        const parent = c.parentId ? byId.get(c.parentId) : undefined;
+        return {
+          value: c.id,
+          label: parent ? `${parent.name} › ${c.name}` : c.name,
+          display: c.name,
+          section: label(g),
+          search: normalize(parent ? `${c.name} ${parent.name}` : c.name),
+          sub: !!parent,
+        };
+      }),
   );
+  return <CategoryCombobox items={items} name={name} className={className} defaultValue={defaultValue ?? ""} onChange={onChange} />;
 }
 
 /**
