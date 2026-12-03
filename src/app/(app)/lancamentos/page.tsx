@@ -122,6 +122,7 @@ async function Lancamentos({ searchParams }: { searchParams: SearchParams }) {
                   categoryId: t.categoryId,
                   notes: t.notes,
                   transfer: null,
+                  installmentGroupId: t.installmentGroupId,
                 };
                 const pair = t.transferGroupId ? pairs.get(t.transferGroupId) : undefined;
                 if (t.transferGroupId && pair) {

@@ -12,6 +12,7 @@ import { GROUP_ORDER, TRANSFER, type DreGroup } from "@/lib/constants";
 import { createDefaultCategories } from "@/lib/default-categories";
 import { newUserNoticeEmail, passwordResetEmail, sendEmail, signupConfirmationEmail } from "@/lib/email";
 import { dateFromISO, parseMoney } from "@/lib/format";
+import { addMonthsISO, installmentAmounts, installmentDescription, MAX_INSTALLMENTS } from "@/lib/installments";
 
 export type FormState = { error?: string; ok?: boolean; message?: string } | undefined;
 
@@ -238,6 +239,13 @@ const txSchema = z.object({
   accountId: z.string().min(1, "Escolha a conta."),
   categoryId: z.string().optional(),
   notes: z.string().optional(),
+  installments: z.coerce
+    .number()
+    .int("Parcelas: use um número inteiro.")
+    .min(1, "Parcelas: mínimo 1.")
+    .max(MAX_INSTALLMENTS, `Parcelas: máximo ${MAX_INSTALLMENTS}.`)
+    .optional(),
+  installmentMode: z.enum(["TOTAL", "PARCELA"]).optional(),
 });
 
 export async function saveTransaction(_: FormState, formData: FormData): Promise<FormState> {
@@ -269,6 +277,22 @@ export async function saveTransaction(_: FormState, formData: FormData): Promise
     if (!current) return { error: "Lançamento não encontrado." };
     if (current.transferGroupId) return { error: "Este lançamento é uma transferência. Edite-o como transferência." };
     await db.transaction.update({ where: { id: d.id }, data });
+  } else if (d.installments && d.installments > 1) {
+    // Compra parcelada: uma parcela por mês a partir da data, ligadas pelo installmentGroupId
+    const n = d.installments;
+    const sign = data.amount > 0 ? 1 : -1;
+    const amounts = installmentAmounts(cents, n, d.installmentMode ?? "TOTAL");
+    const installmentGroupId = randomBytes(12).toString("base64url");
+    await db.transaction.createMany({
+      data: amounts.map((value, i) => ({
+        ...data,
+        userId,
+        installmentGroupId,
+        amount: value * sign,
+        date: dateFromISO(addMonthsISO(d.date, i)),
+        description: installmentDescription(d.description, i, n),
+      })),
+    });
   } else {
     await db.transaction.create({ data: { ...data, userId } });
   }
@@ -334,13 +358,21 @@ export async function saveTransfer(_: FormState, formData: FormData): Promise<Fo
   return { ok: true };
 }
 
-export async function deleteTransaction(id: string) {
+/** `allInstallments`: numa compra parcelada, exclui todas as parcelas, não só esta. */
+export async function deleteTransaction(id: string, allInstallments = false) {
   const userId = await requireUserId();
-  const tx = await db.transaction.findFirst({ where: { id, userId }, select: { transferGroupId: true } });
+  const tx = await db.transaction.findFirst({
+    where: { id, userId },
+    select: { transferGroupId: true, installmentGroupId: true },
+  });
   if (!tx) return;
   // Transferência: exclui os dois lados juntos
   await db.transaction.deleteMany({
-    where: tx.transferGroupId ? { userId, transferGroupId: tx.transferGroupId } : { id, userId },
+    where: tx.transferGroupId
+      ? { userId, transferGroupId: tx.transferGroupId }
+      : allInstallments && tx.installmentGroupId
+        ? { userId, installmentGroupId: tx.installmentGroupId }
+        : { id, userId },
   });
   refreshAll();
 }

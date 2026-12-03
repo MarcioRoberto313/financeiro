@@ -112,10 +112,13 @@ model Transaction {
   importBatch     String?
   /// Liga os dois lados de uma transferência (saída na origem e entrada no destino)
   transferGroupId String?
+  /// Liga as parcelas de uma mesma compra parcelada (descrição termina em "(n/N)")
+  installmentGroupId String?
   createdAt       DateTime  @default(now())
 
   @@unique([accountId, fitId])
   @@index([transferGroupId])
+  @@index([installmentGroupId])
   @@index([userId, date])
   @@index([categoryId])
 }

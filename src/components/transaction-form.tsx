@@ -3,7 +3,8 @@
 import { ArrowLeftRight, Pencil, Plus, Trash } from "lucide-react";
 import { useActionState, useEffect, useState, useTransition } from "react";
 import { deleteTransaction, saveTransaction, saveTransfer, setTransactionCategory } from "@/app/actions";
-import { centsToInput, todayISO } from "@/lib/format";
+import { centsToInput, formatDate, money, parseMoney, todayISO } from "@/lib/format";
+import { addMonthsISO, installmentAmounts, MAX_INSTALLMENTS } from "@/lib/installments";
 import { GROUP_LABEL, GROUP_ORDER, TRANSFER } from "@/lib/constants";
 import { categoryTreeOptions, type CategoryOption } from "@/lib/category-tree";
 import { Modal } from "./modal";
@@ -21,6 +22,8 @@ export type TxValue = {
   notes: string | null;
   /** Preenchido quando o lançamento é um dos lados de uma transferência. */
   transfer?: { groupId: string; fromAccountId: string; toAccountId: string } | null;
+  /** Preenchido quando o lançamento é uma parcela de uma compra parcelada. */
+  installmentGroupId?: string | null;
 };
 
 type Mode = "DESPESA" | "RECEITA" | "TRANSFERENCIA";
@@ -233,6 +236,15 @@ function TransactionForm({
   onDone: () => void;
 }) {
   const [state, action, pending] = useActionState(saveTransaction, undefined);
+  // Parcelas só na criação; cada parcela já gravada é editada sozinha.
+  const [amountText, setAmountText] = useState(initial ? centsToInput(Math.abs(initial.amount)) : "");
+  const [date, setDate] = useState(initial?.date ?? todayISO());
+  const [installments, setInstallments] = useState("1");
+  const [installmentMode, setInstallmentMode] = useState<"TOTAL" | "PARCELA">("TOTAL");
+  const n = Number(installments);
+  const parcelado = !initial && Number.isInteger(n) && n > 1 && n <= MAX_INSTALLMENTS;
+  const cents = parseMoney(amountText);
+  const preview = parcelado && cents ? installmentAmounts(cents, n, installmentMode) : null;
 
   useEffect(() => {
     if (state?.ok) onDone();
@@ -244,22 +256,72 @@ function TransactionForm({
       <input type="hidden" name="type" value={type} />
       <div className="grid grid-cols-2 gap-3">
         <div>
-          <label className="label">Valor (R$)</label>
+          <label className="label">{parcelado && installmentMode === "PARCELA" ? "Valor de cada parcela (R$)" : "Valor (R$)"}</label>
           <input
             className="input"
             name="amount"
             inputMode="decimal"
             placeholder="0,00"
-            defaultValue={initial ? centsToInput(Math.abs(initial.amount)) : ""}
+            value={amountText}
+            onChange={(e) => setAmountText(e.target.value)}
             required
             autoFocus
           />
         </div>
         <div>
-          <label className="label">Data</label>
-          <input className="input" type="date" name="date" defaultValue={initial?.date ?? todayISO()} required />
+          <label className="label">{parcelado ? "Data da 1ª parcela" : "Data"}</label>
+          <input className="input" type="date" name="date" value={date} onChange={(e) => setDate(e.target.value)} required />
         </div>
       </div>
+      {!initial && (
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="label" htmlFor="installments">Parcelas</label>
+            <input
+              id="installments"
+              className="input"
+              name="installments"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={MAX_INSTALLMENTS}
+              step={1}
+              value={installments}
+              onChange={(e) => setInstallments(e.target.value)}
+            />
+          </div>
+          {parcelado && (
+            <div>
+              <label className="label" htmlFor="installmentMode">O valor informado é</label>
+              <select
+                id="installmentMode"
+                className="input"
+                name="installmentMode"
+                value={installmentMode}
+                onChange={(e) => setInstallmentMode(e.target.value as "TOTAL" | "PARCELA")}
+              >
+                <option value="TOTAL">O total da compra</option>
+                <option value="PARCELA">O de cada parcela</option>
+              </select>
+            </div>
+          )}
+          {preview && (
+            <p className="col-span-2 rounded-xl bg-primary-soft px-3 py-2 text-sm text-primary">
+              {preview[0] !== preview[n - 1]
+                ? `1ª de ${money(preview[0])} + ${n - 1}x de ${money(preview[n - 1])}`
+                : `${n}x de ${money(preview[0])}`}{" "}
+              · total {money(preview.reduce((s, v) => s + v, 0))}
+              <span className="block text-xs">
+                Uma por mês, de {formatDate(`${date}T12:00:00Z`)} a {formatDate(`${addMonthsISO(date, n - 1)}T12:00:00Z`)}. A
+                descrição ganha “(1/{n})”, “(2/{n})”…
+              </span>
+            </p>
+          )}
+        </div>
+      )}
+      {initial?.installmentGroupId && (
+        <p className="text-xs text-muted">Esta é uma parcela de uma compra parcelada: as alterações valem só para ela.</p>
+      )}
       <div>
         <label className="label">Descrição</label>
         <input className="input" name="description" defaultValue={initial?.description} required />
@@ -313,7 +375,12 @@ export function NewTransactionButton(props: { accounts: Option[]; categories: Ca
 
 export function TransactionRowActions(props: { accounts: Option[]; categories: CategoryOption[]; tx: TxValue }) {
   const [open, setOpen] = useState(false);
+  const [askInstallments, setAskInstallments] = useState(false);
   const [pending, start] = useTransition();
+  const remove = (all: boolean) => {
+    setAskInstallments(false);
+    start(() => deleteTransaction(props.tx.id, all));
+  };
   return (
     <div className="flex justify-end gap-1">
       <button className="rounded-lg p-1.5 text-muted hover:bg-surface-2" onClick={() => setOpen(true)} aria-label="Editar">
@@ -323,16 +390,36 @@ export function TransactionRowActions(props: { accounts: Option[]; categories: C
         className="rounded-lg p-1.5 text-muted hover:bg-negative/10 hover:text-negative"
         disabled={pending}
         aria-label="Excluir"
-        onClick={() =>
-          confirm(
-            props.tx.transfer
-              ? `Excluir a transferência "${props.tx.description}"? Os dois lados (saída e entrada) serão excluídos.`
-              : `Excluir "${props.tx.description}"?`,
-          ) && start(() => deleteTransaction(props.tx.id))
-        }
+        onClick={() => {
+          if (props.tx.installmentGroupId && !props.tx.transfer) return setAskInstallments(true);
+          if (
+            confirm(
+              props.tx.transfer
+                ? `Excluir a transferência "${props.tx.description}"? Os dois lados (saída e entrada) serão excluídos.`
+                : `Excluir "${props.tx.description}"?`,
+            )
+          )
+            remove(false);
+        }}
       >
         <Trash size={15} />
       </button>
+      <Modal open={askInstallments} onClose={() => setAskInstallments(false)} title="Excluir parcela">
+        <p className="text-sm">
+          “{props.tx.description}” faz parte de uma compra parcelada. O que você quer excluir?
+        </p>
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <button type="button" className="btn btn-ghost" onClick={() => setAskInstallments(false)}>
+            Cancelar
+          </button>
+          <button type="button" className="btn btn-ghost text-negative" onClick={() => remove(false)}>
+            Só esta parcela
+          </button>
+          <button type="button" className="btn bg-negative text-white" onClick={() => remove(true)}>
+            Todas as parcelas
+          </button>
+        </div>
+      </Modal>
       <Modal open={open} onClose={() => setOpen(false)} title={props.tx.transfer ? "Editar transferência" : "Editar lançamento"}>
         {open && <EntryForm accounts={props.accounts} categories={props.categories} initial={props.tx} onDone={() => setOpen(false)} />}
       </Modal>
